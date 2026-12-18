@@ -15,6 +15,22 @@ editor_options:
 # install.packages("gridExtra")
 # install.packages("papaja")
 # install.packages("tinytex")
+# install.packages("posterior")
+
+# packageVersion("here") #‘1.0.1’
+# packageVersion("tidyverse") #‘2.0.0’
+# packageVersion("lme4") #‘1.1.35.5’
+# packageVersion("emmeans") #‘2.0.0’
+# packageVersion("brms") #‘2.23.0’
+# packageVersion("tidybayes") #‘3.0.7’
+# packageVersion("broom.mixed") #‘0.2.9.6’
+# packageVersion("psych") # ‘2.5.6’
+# packageVersion("lavaan") #‘0.6.20’
+# packageVersion("dplyr") #‘1.1.4’
+# packageVersion("ggplot2") #‘3.5.1’
+# packageVersion("gridExtra") #‘2.3’
+# packageVersion("papaja") #‘0.1.4’
+# packageVersion("posterior") #‘1.6.0’
 
 library(here)
 library(tidyverse)
@@ -29,12 +45,30 @@ library(dplyr)
 library(ggplot2)
 library(gridExtra)
 library(papaja)
+library(posterior)
 `
 ```
 
+Data upload
 
 ```{r}
 d <- read_csv(here("data","kisumu_vocab_data.csv"))
+d$condition <- relevel(factor(d$condition), ref = "obj")
+d$age_centered <- scale(d$age, scale = FALSE, center = TRUE)[,1]
+
+us_d <- read_csv(here("data","us_vocab_data.csv"))
+us_d$condition <- relevel(factor(us_d$condition), ref = "obj")
+us_d$age_centered <- scale(us_d$age, scale = FALSE, center = TRUE)[,1]
+
+full_d <- read_csv(here("data","full_vocab_data.csv"))
+full_d$condition <- relevel(factor(full_d$condition), ref = "obj")
+full_d$age_centered <- scale(full_d$age, scale = FALSE, center = TRUE)[,1]
+
+error_d <- read_csv(here("data","error_analyses.csv"))
+error_d$condition <- relevel(factor(error_d$condition), ref = "obj")
+error_d$age_centered <- scale(error_d$age, scale = FALSE, center = TRUE)[,1]
+```
+
 ```
 # visualization
 
@@ -54,7 +88,6 @@ ggplot(ms, aes(x = age)) +
 
 
 ```{r}
-
 ms <- d |>
   group_by(child, condition_label, age) |>
   summarise(accuracy = mean(accuracy)) 
@@ -96,13 +129,6 @@ kisumu_plot <- ggplot(ms, aes(x = age, y = accuracy, col = condition_label)) +
 Let's set objects to the reference level. We'll also center age for interpretability. 
 
 These models fail to converge pretty substantially with the maximal preregistered random effects structure. 
-
-Also, good practice to center age to make the intercept more interpretable. (Helps with convergence too often).
-
-```{r}
-d$condition <- relevel(factor(d$condition), ref = "obj")
-d$age_centered <- scale(d$age, scale = FALSE, center = TRUE)[,1]
-```
 
 First model. 
 
@@ -172,17 +198,18 @@ Because this is a within-subjects analysis, we can look at the effect for each k
 ```{r}
 ms <- ms |>
   group_by(child) |>
-  mutate(effect = accuracy - accuracy[condition == "obj"])
+  mutate(effect = accuracy - accuracy[condition_label == "Object"])
 
-ggplot(filter(ms, condition != "obj"),
-       aes(x = age, y = effect)) + 
+ggplot(filter(ms, condition_label != "Object"),
+       aes(x = age, y = accuracy)) + 
   geom_jitter(alpha = .3, height = .02, width = 0) + 
   geom_smooth(method = "lm") + 
   geom_hline(yintercept = 0, lty = 2) + 
-  facet_wrap(~condition) + 
+  facet_wrap(~condition_label) + 
   ylab("Accuracy compared to object") +
   xlab("Age (months)")
 ```
+
 This confirms our analysis above. 
 
 Now running exploratory Bayesian analyses with full models - first in pre-registered model without age
@@ -195,31 +222,29 @@ joint_tests(bayes_mod)
 #no effect of condition in model without age
 
 ```
-Get posterior estimates + 95% credible intervals
+
+Get posterior estimates + 95% credible intervals + Rhat
 
 ```{r}
-bayes_mod %>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
-
 emmeans_bayes_mod <- bayes_mod%>% emmeans(specs = pairwise~condition)
 summary(emmeans_bayes_mod)
+
+summary(bayes_mod) 
 ```
+
+Get predicted probabilities
+
+```{r}
+newdata_object <- expand_grid(accuracy = c(0, 1),
+                       condition = "obj")
+                       
+                       View(d)
+                       
+posterior_predict(bayes_mod, newdata_object) %>% head()
+
+```
+
+
 
 Second, running exploratory Bayesian analyses with full model with age
 ```{r}
@@ -230,7 +255,7 @@ bayes_mod_age <- brm(formula = accuracy ~ condition * age_centered +
 
 joint_tests(bayes_mod_age)
 
-#main effect of age, no effect of condition
+#main effect of age, no effect of condition or age x condition
 
 #model term             df1 df2 F.ratio  Chisq p.value
 #condition                3 Inf   1.536  4.608  0.2027
@@ -238,28 +263,12 @@ joint_tests(bayes_mod_age)
 #condition:age_centered   3 Inf   1.594  4.782  0.1886
 ```
 
-Get posterior estimates + 95% credible intervals
+Get posterior estimates + 95% credible intervals + Rhat
 ```{r}
-bayes_mod_age %>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
+emmeans_bayes_mod_age <- bayes_mod_age%>% emmeans(specs = pairwise~condition)
+summary(emmeans_bayes_mod_age)
 
-bayes_mod_age%>% emmeans(specs = pairwise~condition)
+summary(bayes_mod_age) 
 ```
 
 Run Bayesian analyses on pruned model without age
@@ -280,25 +289,6 @@ joint_tests(bayes_mod_pruned)
 Get posterior estimates and 95% credible intervals
 
 ```{r}
-bayes_mod_pruned %>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
-
 bayes_mod_pruned%>% emmeans(specs = pairwise~condition)
 ```
 
@@ -321,33 +311,12 @@ joint_tests(bayes_mod_age_pruned)
 Get posterior estimates and 95% credible intervals
 
 ```{r}
-bayes_mod_age_pruned %>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
-
 bayes_mod_age_pruned%>% emmeans(specs = pairwise~condition)
 ```
 
 Similar analyses with US data - start by visualizing the data
 
 ```{r}
-
-us_d <- read_csv(here("data","us_vocab_data.csv"))
 
 us_ms <- us_d |>
   group_by(child, condition_label, age) |>
@@ -387,9 +356,6 @@ us_plot <- ggplot(us_ms, aes(x = age, y = accuracy, col = condition_label)) +
 
 Pre-registered analysis - full model
 ```{r}
-us_d$condition <- relevel(factor(us_d$condition), ref = "obj")
-us_d$age_centered <- scale(us_d$age, scale = FALSE, center = TRUE)[,1]
-
 us_mod <- glmer(accuracy ~ condition + (condition | child) + (condition | target_word),
              data = us_d, family = "binomial")
 summary(us_mod)
@@ -451,31 +417,13 @@ joint_tests(us_bayes_mod)
 
 ```
 
-Get posterior estimates + 95% credible intervals
+Get posterior estimates + 95% credible intervals + Rhats
 
 ```{r}
-
-us_bayes_mod %>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
-
 emmeans_us_bayes_mod <- us_bayes_mod%>% emmeans(specs = pairwise~condition)
 summary(emmeans_us_bayes_mod)
+
+summary(us_bayes_mod)
 ```
 Now an exploratory Bayesian model on the US data, including age
 
@@ -494,38 +442,13 @@ joint_tests(us_bayes_mod_age)
 # condition:age_centered   3 Inf   0.089 0.267  0.9663
 ```
 
-Get posterior estimates + 95% credible intervals
+Get posterior estimates + 95% credible intervals + Rhats
 
 ```{r}
-us_bayes_mod_age %>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
-
 emmeans_us_bayes_mod_age <- us_bayes_mod_age%>% emmeans(specs = pairwise~condition)
 summary(emmeans_us_bayes_mod_age)
-```
-Exploratory comparisons across both cultures
 
-```{r}
-full_d <- read_csv(here("data","full_vocab_data.csv"))
-
-full_d$condition <- relevel(factor(full_d$condition), ref = "obj")
-full_d$age_centered <- scale(full_d$age, scale = FALSE, center = TRUE)[,1]
+summary(us_bayes_mod_age)
 ```
 
 Let's try a full model with interactions between context, condition, and age
@@ -547,6 +470,9 @@ full_mod_age_pruned <- glmer(accuracy ~ context*condition * age_centered +
                    (1 | target_word), 
               data = full_d, family = "binomial")
 summary(full_mod_age_pruned)
+```{r}
+
+```
 
 #main effect of context and age
 #interaction between bw x age
@@ -579,14 +505,14 @@ More data viz - item effects
 
 us_ms <- us_ms |>
   group_by(child) |>
-  mutate(effect = accuracy - accuracy[condition == "obj"])
+  mutate(effect = accuracy - accuracy[condition_label == "Object"])
 
-ggplot(filter(us_ms, condition != "obj"),
+ggplot(filter(us_ms, condition_label != "Object"),
        aes(x = age, y = effect)) + 
   geom_jitter(alpha = .3, height = .02, width = 0) + 
   geom_smooth(method = "lm") + 
   geom_hline(yintercept = 0, lty = 2) + 
-  facet_wrap(~condition) + 
+  facet_wrap(~condition_label) + 
   ylab("Accuracy compared to object") +
   xlab("Age (months)")
 
@@ -670,10 +596,6 @@ us_plot
 Clean error analysis data
 
 ```{r}
-error_d <- read_csv(here("data","error_analyses.csv"))
-error_d$condition <- relevel(factor(error_d$condition), ref = "obj")
-error_d$age_centered <- scale(error_d$age, scale = FALSE, center = TRUE)[,1]
-
 error_d <- error_d %>% 
               mutate(rounded_age = factor(round(age))) %>% # bin age in two ways 
               mutate(floored_age = factor(floor(age))) %>%
@@ -769,38 +691,21 @@ joint_tests(kenya_error_mod)
 #effect of condition - cool
 ```
 
-Get posterior estimates + 95% credible intervals
+Get posterior estimates + 95% credible intervals + Rhat
 
 ```{r}
-kenya_error_mod%>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
 
 emmeans_kenya_error_mod <- kenya_error_mod%>% emmeans(specs = pairwise~condition)
 summary(emmeans_kenya_error_mod)
+
+summary(kenya_error_mod)
 
 ```
 
 Now run again with age
 
 ```{r}
-kenya_error_mod_age <- brm(formula = is_far ~ condition*age_centered + (condition | child) + (condition | target_word),
-                 family=bernoulli(link="logit"), data = kenya_errors, seed = 1)
+kenya_error_mod_age <- brm(formula = is_far ~ condition*age_centered + (condition | child) + (condition | target_word), family=bernoulli(link="logit"), data = kenya_errors, seed = 1)
 
 joint_tests(kenya_error_mod_age)
 
@@ -815,27 +720,17 @@ joint_tests(kenya_error_mod_age)
 Get posterior estimates + 95% credible intervals
 
 ```{r}
-kenya_error_mod_age %>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
-
 emmeans_kenya_error_mod_age <- kenya_error_mod_age%>% emmeans(specs = pairwise~condition)
 summary(emmeans_kenya_error_mod_age)
+
+summary(kenya_error_mod_age)
+ref_grid(kenya_error_mod_age)
+# age_centered = 0.048856
+# age in years = 4.987969
+
+mean(kenya_errors$age_centered)
+mean(kenya_errors$age)
+```
 
 #errors in all picture conditions different from object condition - credible intervals do not pass through zero
 ```
@@ -1007,27 +902,10 @@ joint_tests(us_error_mod)
 Get posterior estimates + 95% credible intervals
 
 ```{r}
-us_error_mod%>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
-
 emmeans_us_error_mod <- us_error_mod%>% emmeans(specs = pairwise~condition)
 summary(emmeans_us_error_mod)
+
+summary(us_error_mod)
 ```
 
 Run the U.S. Bayesian version with age
@@ -1049,28 +927,10 @@ joint_tests(us_error_mod_age)
 Get posterior estimates + 95% credible intervals
 
 ```{r}
-us_error_mod_age %>%
-  as_draws_df() %>%
-  select(starts_with("b_")) %>% 
-  mutate(obj = b_Intercept, 
-         bw = b_Intercept + b_conditionbw, 
-     	   cartoon = b_Intercept + b_conditioncartoon,
-         photo = b_Intercept + b_conditionphoto) %>%
-  select(obj, photo, cartoon, bw) %>%
-  mean_hdi() %>%
-  pivot_longer(cols = -c(.width:.interval),
-               names_to = "index",
-               values_to = "value") %>% 
-  select(index, value) %>% 
-  mutate(index = ifelse(str_detect(index, fixed(".")), index, str_c(index, ".mean"))) %>% 
-  separate(index, into = c("parameter", "type"), sep = "\\.") %>% 
-  pivot_wider(names_from = type, 
-              values_from = value) %>%
-  mutate_at(vars(2:4), plogis)
-
 emmeans_us_error_mod_age <- us_error_mod_age%>% emmeans(specs = pairwise~condition)
 summary(emmeans_us_error_mod_age)
 
+summary(us_error_mod_age)
 ```
 
 Differences in errors across contexts?
@@ -1716,8 +1576,6 @@ Run exploratory analysis with two factors
 mod_two_factor <- glmer(accuracy ~ kid_items * wall_items * age_centered * condition + play + talk + toy_num + maternal_ed + (1 | child),
               data = d, family = "binomial")
 summary(mod_two_factor)
-
-
 
 ```
 
